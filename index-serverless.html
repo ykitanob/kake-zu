@@ -672,9 +672,39 @@ FAM001	I002	0	0	2	1	70"></textarea>
         }
 
         function buildPedigreeMxGraphModel(entries) {
+            const familyGroups = new Map();
+            entries.forEach(person => {
+                const fid = String(person.fid || '').trim() || 'N/A';
+                if (!familyGroups.has(fid)) familyGroups.set(fid, []);
+                familyGroups.get(fid).push(person);
+            });
+            const familyIds = [...familyGroups.keys()].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+            const familyGap = 240;
+            const rootCells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
+            const edgeCells = [];
+            const nodeCells = [];
+            let nextCellId = 2;
+            let nextLeftX = 0;
+
+            familyIds.forEach((fid, index) => {
+                const familyEntries = familyGroups.get(fid);
+                const probe = layoutFamilyPedigree(familyEntries, fid, 0, nextCellId);
+                const originX = index === 0 ? 0 : nextLeftX - probe.minX;
+                const layout = layoutFamilyPedigree(familyEntries, fid, originX, nextCellId);
+                nodeCells.push(...layout.nodeCells);
+                edgeCells.push(...layout.edgeCells);
+                nextCellId = layout.nextCellId;
+                nextLeftX = layout.maxX + familyGap;
+            });
+
+            const graphModel = `<mxGraphModel dx="1420" dy="780" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1200" math="0" shadow="0"><root>${rootCells.join('')}${edgeCells.join('')}${nodeCells.join('')}</root></mxGraphModel>`;
+            return `<mxfile host="app.diagrams.net" modified="${new Date().toISOString()}" agent="5.0" version="24.0.0" type="device"><diagram id="pedigree" name="PED Family">${graphModel}</diagram></mxfile>`;
+        }
+
+        function layoutFamilyPedigree(entries, pedId, originX, startCellId) {
             const peopleById = Object.fromEntries(entries.map(person => [person.id, person]));
             const levelMemo = {};
-            const pedId = (entries.find(person => person && person.fid && String(person.fid).trim()) || {}).fid || 'N/A';
 
             function getParentPairKey(person) {
                 if (!person) return '';
@@ -791,16 +821,16 @@ FAM001	I002	0	0	2	1	70"></textarea>
             Object.values(levels).forEach(group => group.sort(compareSiblingAware));
 
             const pageWidth = 1600;
+            const pageCenter = originX + pageWidth / 2;
             const symbolYStart = 60;
             const rowGap = 240;
             const colGap = 180;
             const symbolSize = 80;
 
             const geometryById = {};
-            const rootCells = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
             const edgeCells = [];
             const nodeCells = [];
-            let nextCellId = 2;
+            let nextCellId = startCellId;
 
             function shapeStyle(person) {
                 const affected = person.phenotype === '2';
@@ -816,7 +846,7 @@ FAM001	I002	0	0	2	1	70"></textarea>
                 if (level === 0) {
                     const count = group.length;
                     const rowWidth = symbolSize + Math.max(0, count - 1) * colGap;
-                    const startX = Math.round((pageWidth - rowWidth) / 2);
+                    const startX = originX + Math.round((pageWidth - rowWidth) / 2);
                     centers = group.map((_, index) => startX + index * colGap + symbolSize / 2);
                 } else {
                     const minGap = 140;
@@ -825,7 +855,7 @@ FAM001	I002	0	0	2	1	70"></textarea>
                     group.forEach(person => {
                         const father = person.fatherId && person.fatherId !== '0' ? geometryById[person.fatherId] : null;
                         const mother = person.motherId && person.motherId !== '0' ? geometryById[person.motherId] : null;
-                        let preferredCenter = pageWidth / 2;
+                        let preferredCenter = pageCenter;
                         if (father && mother) preferredCenter = (father.centerX + mother.centerX) / 2;
                         else if (father) preferredCenter = father.centerX;
                         else if (mother) preferredCenter = mother.centerX;
@@ -844,7 +874,7 @@ FAM001	I002	0	0	2	1	70"></textarea>
                         if (siblings.length <= 1) return;
                         siblings.sort(compareSiblingAware);
 
-                        const base = preferredById[siblings[0].id] || pageWidth / 2;
+                        const base = preferredById[siblings[0].id] || pageCenter;
                         const centerOffset = (siblings.length - 1) / 2;
                         siblings.forEach((sibling, index) => {
                             preferredById[sibling.id] = base + (index - centerOffset) * minGap;
@@ -906,7 +936,7 @@ FAM001	I002	0	0	2	1	70"></textarea>
                     });
 
                     blocks.forEach(block => {
-                        const preferredCenters = block.members.map(member => preferredById[member.id] ?? (pageWidth / 2));
+                        const preferredCenters = block.members.map(member => preferredById[member.id] ?? pageCenter);
                         block.preferredCenter = preferredCenters.reduce((sum, value) => sum + value, 0) / preferredCenters.length;
                         block.width = (block.members.length - 1) * minGap;
                     });
@@ -941,7 +971,7 @@ FAM001	I002	0	0	2	1	70"></textarea>
                     } else {
                         const minCenter = Math.min(...assigned.map(a => a.center));
                         const maxCenter = Math.max(...assigned.map(a => a.center));
-                        shift = (pageWidth / 2) - ((minCenter + maxCenter) / 2);
+                        shift = pageCenter - ((minCenter + maxCenter) / 2);
                     }
 
                     const centerById = {};
@@ -1134,12 +1164,19 @@ FAM001	I002	0	0	2	1	70"></textarea>
             const topLevelLeftX = topLevelPeople.length > 0
                 ? Math.min(...topLevelPeople.map(person => geometryById[person.id].x))
                 : 20;
-            const pedTitleX = Math.max(0, Math.round(topLevelLeftX - (symbolSize * 4)));
+            const pedTitleX = Math.max(originX, Math.round(topLevelLeftX - (symbolSize * 4)));
             const pedTitleId = nextCellId++;
             nodeCells.push(`<mxCell id="${pedTitleId}" value="${escapeXml(`PEDID: ${pedId}`)}" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=top;whiteSpace=wrap;rounded=0;fontSize=30;fontStyle=1;" vertex="1" parent="1"><mxGeometry x="${pedTitleX}" y="12" width="520" height="48" as="geometry"/></mxCell>`);
 
-            const graphModel = `<mxGraphModel dx="1420" dy="780" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="1200" math="0" shadow="0"><root>${rootCells.join('')}${edgeCells.join('')}${nodeCells.join('')}</root></mxGraphModel>`;
-            return `<mxfile host="app.diagrams.net" modified="${new Date().toISOString()}" agent="5.0" version="24.0.0" type="device"><diagram id="pedigree" name="PED Family">${graphModel}</diagram></mxfile>`;
+            const boxes = Object.values(geometryById).map(g => ({ left: g.x - 35, right: g.x + 115 }));
+            boxes.push({ left: pedTitleX, right: pedTitleX + 520 });
+            return {
+                nodeCells,
+                edgeCells,
+                nextCellId,
+                minX: Math.min(...boxes.map(b => b.left)),
+                maxX: Math.max(...boxes.map(b => b.right))
+            };
         }
 
         function escapeXml(text) {
